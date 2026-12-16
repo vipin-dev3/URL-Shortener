@@ -4,6 +4,7 @@ import logging
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request, status
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
@@ -100,11 +101,14 @@ def build_error_payload(
     details: Any = None,
 ) -> dict[str, Any]:
     """Construct the canonical JSON error envelope."""
+    safe_details = (
+        jsonable_encoder(details, custom_encoder={Exception: str}) if details is not None else None
+    )
     return {
         "error": {
             "code": code,
             "message": message,
-            "details": details,
+            "details": safe_details,
             "request_id": get_request_id(),
         }
     }
