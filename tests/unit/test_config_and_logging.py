@@ -27,6 +27,16 @@ def test_settings_normalizes_base_url_and_sets() -> None:
 
 
 @pytest.mark.unit
+def test_settings_coerces_redirect_status_code_from_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify REDIRECT_STATUS_CODE string env vars coerce to 301/302 integers."""
+    monkeypatch.setenv("REDIRECT_STATUS_CODE", "301")
+    settings = Settings()
+    assert settings.redirect_status_code == 301
+
+
+@pytest.mark.unit
 def test_json_formatter_includes_request_id_and_extra_fields() -> None:
     """Verify JsonFormatter outputs valid JSON with request_id and custom extras."""
     formatter = JsonFormatter()

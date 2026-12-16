@@ -76,6 +76,12 @@ class Settings(BaseSettings):
     click_worker_batch_size: int = Field(default=100, ge=1, le=5000)
     click_worker_block_ms: int = Field(default=2000, ge=100, le=30000)
 
+    @field_validator("redirect_status_code", mode="before")
+    @classmethod
+    def coerce_redirect_status_code(cls, value: int | str) -> int:
+        """Coerce string environment values like '302' into integers for Literal validation."""
+        return int(value)
+
     @field_validator("base_url")
     @classmethod
     def normalize_base_url(cls, value: str) -> str:
