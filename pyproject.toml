@@ -7,7 +7,19 @@ name = "url-shortener"
 version = "0.1.0"
 description = "Production-grade async URL Shortener backend built with FastAPI, PostgreSQL, and Redis."
 readme = "README.md"
+license = { text = "MIT" }
 requires-python = ">=3.12"
+keywords = ["fastapi", "url-shortener", "postgresql", "redis", "asyncio"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Framework :: FastAPI",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Typing :: Typed",
+]
 dependencies = [
     "fastapi>=0.115.0,<1.0.0",
     "uvicorn[standard]>=0.32.0,<1.0.0",
@@ -31,6 +43,12 @@ dev = [
     "pre-commit>=4.0.0,<5.0.0",
     "locust>=2.32.0,<3.0.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/vipin-dev3/URL-Shortener"
+Repository = "https://github.com/vipin-dev3/URL-Shortener"
+Issues = "https://github.com/vipin-dev3/URL-Shortener/issues"
+Changelog = "https://github.com/vipin-dev3/URL-Shortener/blob/main/CHANGELOG.md"
 
 [tool.setuptools.packages.find]
 where = ["."]
