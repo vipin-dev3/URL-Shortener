@@ -5,11 +5,18 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from app.api.dependencies import get_db_session, get_redis, get_url_service, require_api_key
+from app.api.dependencies import (
+    get_click_stream_service,
+    get_db_session,
+    get_redis,
+    get_url_service,
+    require_api_key,
+)
 from app.core.config import Settings
 from app.core.exceptions import ConflictError, GoneError, NotFoundError
 from app.models.api_key import ApiKey
 from app.schemas.url import UrlCacheEntry, UrlResponse
+from app.services.click_stream import ClickStreamService
 from app.services.url import UrlService
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
@@ -164,13 +171,16 @@ async def test_redirect_endpoint_302_301_404_and_410() -> None:
             expires_at=None,
         )
     )
+    mock_click_stream = AsyncMock(spec=ClickStreamService)
     app_302.dependency_overrides[get_url_service] = lambda: mock_service
+    app_302.dependency_overrides[get_click_stream_service] = lambda: mock_click_stream
 
     async with AsyncClient(transport=ASGITransport(app=app_302), base_url="http://test") as client:
         r302 = await client.get("/abc123", follow_redirects=False)
         assert r302.status_code == 302
         assert r302.headers["Location"] == "https://target.example/landing"
         assert r302.headers["Cache-Control"] == "no-store"
+        mock_click_stream.publish.assert_awaited_once()
 
         mock_service.resolve_short_url = AsyncMock(side_effect=NotFoundError("Missing"))
         r404 = await client.get("/nope", follow_redirects=False)
@@ -193,6 +203,7 @@ async def test_redirect_endpoint_302_301_404_and_410() -> None:
         )
     )
     app_301.dependency_overrides[get_url_service] = lambda: mock_service_301
+    app_301.dependency_overrides[get_click_stream_service] = lambda: mock_click_stream
 
     async with AsyncClient(transport=ASGITransport(app=app_301), base_url="http://test") as client:
         r301 = await client.get("/perm", follow_redirects=False)

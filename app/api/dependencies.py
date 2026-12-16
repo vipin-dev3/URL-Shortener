@@ -16,8 +16,11 @@ from app.core.rate_limit import SlidingWindowRateLimiter
 from app.core.security import constant_time_equals, hash_api_key
 from app.models.api_key import ApiKey
 from app.repositories.api_key import ApiKeyRepository
+from app.repositories.click import ClickRepository
 from app.repositories.url import UrlRepository
+from app.services.analytics import AnalyticsService
 from app.services.cache import UrlCacheService
+from app.services.click_stream import ClickStreamService
 from app.services.url import UrlService
 
 logger = logging.getLogger(__name__)
@@ -68,6 +71,23 @@ def get_url_service(
     return UrlService(repo=repo, cache=cache, settings=settings)
 
 
+def get_click_stream_service(
+    redis: RedisDep,
+    settings: SettingsDep,
+) -> ClickStreamService:
+    """Provide a ClickStreamService for non-blocking click tracking."""
+    return ClickStreamService(redis=redis, settings=settings)
+
+
+def get_analytics_service(
+    db: DbSessionDep,
+    url_service: Annotated[UrlService, Depends(get_url_service)],
+) -> AnalyticsService:
+    """Provide an AnalyticsService wired with ClickRepository and UrlService."""
+    click_repo = ClickRepository(session=db)
+    return AnalyticsService(click_repo=click_repo, url_service=url_service)
+
+
 async def require_api_key(
     db: DbSessionDep,
     settings: SettingsDep,
@@ -99,6 +119,8 @@ async def require_api_key(
 
 ApiKeyDep = Annotated[ApiKey, Depends(require_api_key)]
 UrlServiceDep = Annotated[UrlService, Depends(get_url_service)]
+ClickStreamDep = Annotated[ClickStreamService, Depends(get_click_stream_service)]
+AnalyticsServiceDep = Annotated[AnalyticsService, Depends(get_analytics_service)]
 
 
 async def enforce_create_rate_limit(

@@ -1,10 +1,11 @@
-"""Public hot-path redirect endpoint."""
+"""Public hot-path redirect endpoint with non-blocking click tracking."""
 
-from fastapi import APIRouter, status
+from fastapi import APIRouter, BackgroundTasks, Request, status
 from fastapi.responses import RedirectResponse
 
-from app.api.dependencies import SettingsDep, UrlServiceDep
+from app.api.dependencies import ClickStreamDep, SettingsDep, UrlServiceDep
 from app.schemas.common import ErrorResponse
+from app.services.click_stream import build_click_event
 
 router = APIRouter(tags=["Redirect"])
 
@@ -21,11 +22,17 @@ router = APIRouter(tags=["Redirect"])
 )
 async def redirect_to_original(
     short_code: str,
+    request: Request,
+    background_tasks: BackgroundTasks,
     service: UrlServiceDep,
+    click_stream: ClickStreamDep,
     settings: SettingsDep,
 ) -> RedirectResponse:
-    """Resolve short_code via Redis cache-aside / PostgreSQL and redirect to original URL."""
+    """Resolve short_code, enqueue async click event, and redirect immediately."""
     entry = await service.resolve_short_url(short_code)
+    event = build_click_event(url_id=entry.url_id, request=request, settings=settings)
+    background_tasks.add_task(click_stream.publish, event)
+
     return RedirectResponse(
         url=entry.original_url,
         status_code=settings.redirect_status_code,
