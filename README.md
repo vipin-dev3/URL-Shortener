@@ -1,97 +1,176 @@
-# URL Shortener Backend
+# URL Shortener
 
-[![CI](https://img.shields.io/badge/CI-GitHub%20Actions-2088FF?logo=githubactions&logoColor=white)](.github/workflows/ci.yml)
-[![Python 3.12](https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![FastAPI](https://img.shields.io/badge/FastAPI-async-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![CI](https://github.com/vipin-dev3/URL-Shortener/actions/workflows/ci.yml/badge.svg)](https://github.com/vipin-dev3/URL-Shortener/actions/workflows/ci.yml)
+[![Version](https://img.shields.io/badge/version-0.1.0-blue)](CHANGELOG.md)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+[![Python 3.12 | 3.13](https://img.shields.io/badge/python-3.12%20%7C%203.13-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![Ruff](https://img.shields.io/badge/lint-ruff-D7FF64)](https://docs.astral.sh/ruff/)
 [![Mypy Strict](https://img.shields.io/badge/types-mypy%20strict-blue)](https://mypy-lang.org/)
 
-A production-grade, asynchronous URL Shortener backend built with **FastAPI**, **PostgreSQL (SQLAlchemy 2.0 + Alembic)**, and **Redis** (cache-aside, sliding-window rate limiting, and Redis Streams click ingestion).
+A production-grade, asynchronous URL Shortener API service built with **FastAPI**, **PostgreSQL**, and **Redis**—engineered so redirect lookups stay sub-millisecond in cache while preserving accurate analytics, link expiration, and abuse protection.
 
 ---
 
-## Features
+## 1. What Does It Do?
 
-- **Collision-Safe Short Codes**: Base62 encoding over a PostgreSQL sequence (`short_code_seq`) permuted with a 36-bit bijective Feistel cipher (non-sequential, `>= 6` chars, zero retry loops).
-- **Custom Aliases & URL Validation**: Scheme (`http`/`https`), max length, domain blocklist, self-referencing protection, allowed charset (`[a-zA-Z0-9_-]`), reserved keywords, and `409 Conflict` handling.
-- **Fast Cache-Aside Hot Path (`GET /{short_code}`)**:
-  - Redis lookup (`urlshortener:url:{short_code}`) -> (on miss) PostgreSQL -> populate cache -> redirect.
-  - Expiry-aware TTLs (`min(CACHE_TTL, remaining_expiry)`), `410 Gone` for expired/inactive links, negative caching for `404`s, and distributed singleflight locks (`SET NX EX` + Lua release) against cache stampedes.
-- **Non-Blocking Click Tracking & Analytics**:
-  - Redirects enqueue click events to Redis Streams (`XADD`) in FastAPI `BackgroundTasks`.
-  - Dedicated worker (`app/workers/click_worker.py`) consumes batches via `XREADGROUP`, enriches User-Agent (device/browser/OS) & salted IP hashes, and bulk-inserts into PostgreSQL.
-  - Analytics endpoints for total clicks, unique visitors, hourly/daily time-series, top referrers, device/browser/OS breakdown, and country breakdown with date-range filters.
-- **Management & Security**:
-  - `X-API-Key` authentication (SHA-256 hashed in `api_keys`), Redis Lua sliding-window rate limiting, paginated listing, partial updates (`PATCH`) with cache invalidation, and soft deletion (`DELETE`).
-  - Structured JSON logging with `X-Request-ID` correlation, uniform error envelopes, and `/health/live` + `/health/ready` probes.
+### The Problem It Solves
+Simple URL shorteners either hit the database on every redirect (slowing down the hot path and risking stampedes on viral links) or use `301` browser caching that breaks analytics, link deactivation, and expiration enforcement.
+
+**URL Shortener** separates the **public redirect hot path** (`GET /{short_code}`) from **durable click ingestion** (`Redis Streams` -> batch PostgreSQL worker), giving you fast cache-aside redirects, collision-safe Base62 short codes, custom aliases, TTLs (`410 Gone`), rate limiting, and rich click analytics.
+
+### Sample API Walkthrough (Real Captured Output)
+
+Reproducible via [`python docs/demo_requests.py`](docs/demo_requests.py) (or renderable as a terminal GIF with [`vhs docs/demo.tape`](docs/demo.tape)):
+
+```text
+=== 1. Readiness Check (GET /health/ready) ===
+HTTP 200
+{
+  "status": "ok",
+  "checks": {
+    "postgres": { "status": "ok", "detail": null },
+    "redis": { "status": "ok", "detail": null }
+  }
+}
+
+=== 2. Create Short URL (POST /api/v1/urls) ===
+HTTP 201
+{
+  "id": "11111111-2222-3333-4444-555555555555",
+  "short_code": "py312",
+  "short_url": "http://localhost:8000/py312",
+  "original_url": "https://docs.python.org/3.12/",
+  "is_custom_alias": true,
+  "is_active": true,
+  "expires_at": "2026-12-16T08:36:57.691659Z",
+  "click_count": 0,
+  "created_at": "2026-12-16T07:36:57.691659Z",
+  "updated_at": "2026-12-16T07:36:57.691659Z"
+}
+
+=== 3. Public Redirect Hot Path (GET /py312) ===
+HTTP 302
+Location: https://docs.python.org/3.12/
+Cache-Control: no-store
+
+=== 4. Analytics Overview (GET /api/v1/urls/py312/analytics?granularity=hour) ===
+HTTP 200
+{
+  "summary": {
+    "short_code": "py312",
+    "total_clicks": 1,
+    "unique_visitors": 1,
+    "first_click_at": "2026-12-16T07:36:57.733764Z",
+    "last_click_at": "2026-12-16T07:36:57.733764Z"
+  },
+  "granularity": "hour",
+  "time_series": [{ "bucket": "2026-12-16T07:00:00Z", "clicks": 1 }],
+  "top_referrers": [{ "label": "Direct", "clicks": 1 }],
+  "devices": [{ "label": "bot", "clicks": 1 }],
+  "browsers": [{ "label": "curl", "clicks": 1 }],
+  "operating_systems": [{ "label": "unknown", "clicks": 1 }],
+  "countries": [{ "label": "US", "clicks": 1 }]
+}
+
+=== 5. Soft Delete (DELETE /api/v1/urls/py312) ===
+HTTP 204
+```
+
+### Key Features
+- **Collision-Safe Short Codes**: Base62 encoding over PostgreSQL sequence `short_code_seq` permuted with a 36-bit bijective Feistel cipher (`>= 6` chars, unpredictable, zero retry loops).
+- **Custom Aliases & URL Validation**: Enforces `http`/`https` schemes, max length, blocked domains/subdomains, self-referencing link rejection, alias charset (`[a-zA-Z0-9_-]`), reserved keywords, and `409 Conflict` checks.
+- **Expiration & Lifecycle**: Optional `expires_at` or `ttl_seconds` (`410 Gone` after expiry), `PATCH` updates, soft deletion (`DELETE`), and paginated listing.
+- **Cache-Aside + Stampede & Negative Protection**: Expiry-aware Redis TTLs, short-lived `__NOT_FOUND__` negative caching, and distributed singleflight locks (`SET NX EX` + Lua release).
+- **Async Click Pipeline & Analytics**: Non-blocking Redis Streams `XADD` on redirect -> batch worker (`XREADGROUP`) -> PostgreSQL `clicks` & `urls.click_count`, powering summary, hourly/daily time-series, referrer, device/browser/OS, and country breakdowns.
+- **Security & Observability**: `X-API-Key` SHA-256 auth, atomic Redis Lua sliding-window rate limiting, structured JSON logs with `X-Request-ID`, uniform JSON error envelopes, and `/health/live` + `/health/ready`.
 
 ---
 
-## Quickstart (One Command)
+## 2. How Does It Work?
+
+```mermaid
+flowchart LR
+    Client["Client / Browser"] -->|HTTP/HTTPS| API["FastAPI API (Async Uvicorn)"]
+
+    subgraph App["Layered Backend"]
+        Routers["Routers (api/v1)"] --> Services["Services (URL, Cache, Analytics)"]
+        Services --> Repos["Repositories (SQLAlchemy 2.0 Async)"]
+    end
+
+    API --> App
+    Services <-->|"Cache-Aside, Negative Cache, Stampede Lock, Rate Limit"| Redis[("Redis 7")]
+    Services -->|"BackgroundTasks: XADD clicks:stream"| Redis
+    Repos <-->|"asyncpg"| Postgres[("PostgreSQL 16")]
+
+    Redis -->|"XREADGROUP (batch)"| Worker["Click Ingestion Worker"]
+    Worker -->|"Bulk INSERT + click_count update"| Postgres
+```
+
+1. **Create (`POST /api/v1/urls`)**: Authenticates `X-API-Key`, checks the Redis sliding-window rate limit, validates the URL/alias, allocates a code from `short_code_seq` (or claims `custom_alias`), stores in PostgreSQL, and warms Redis.
+2. **Redirect (`GET /{short_code}`)**: Looks up `urlshortener:url:{short_code}` in Redis. On hit, checks active/expiry state and immediately returns `302 Found` (`Cache-Control: no-store`). On miss, acquires a singleflight Redis lock (`SET NX EX`), queries PostgreSQL once, populates Redis (or negative-caches `"__NOT_FOUND__"`), and schedules a non-blocking `XADD` to `clicks:stream`.
+3. **Click Ingestion**: `app/workers/click_worker.py` reads batches from `clicks:stream`, parses device/browser/OS and salted IP hashes, bulk-inserts rows into `clicks`, increments `urls.click_count`, and `XACK`s messages.
+
+See [docs/architecture.md](docs/architecture.md) for the full sequence diagram, ER diagram, and design trade-offs (`302` vs `301`, Feistel permutation, cache invalidation).
+
+---
+
+## 3. How Do I Run It?
+
+### Option A: Quick Start with Docker (< 60 Seconds)
 
 ```bash
+git clone https://github.com/vipin-dev3/URL-Shortener.git
+cd URL-Shortener
 cp .env.example .env
 make up
 ```
 
-This starts PostgreSQL, Redis, runs Alembic migrations (`alembic upgrade head`), launches the FastAPI server on `http://localhost:8000`, and starts the Redis Streams click worker.
+This builds the non-root container image, starts PostgreSQL & Redis, runs `alembic upgrade head`, launches the API at `http://localhost:8000` (`/docs` enabled in `dev`), and starts the click worker.
 
-Interactive OpenAPI docs (in `dev` mode): `http://localhost:8000/docs`
-
-### Local Development (Without Docker for API)
+<details>
+<summary>Standalone Docker image build & run (without Compose)</summary>
 
 ```bash
+docker build -t url-shortener:local .
+docker run --rm -p 8000:8000 --env-file .env url-shortener:local
+```
+
+</details>
+
+### Option B: Install & Run from Source
+
+Requires **Python 3.12+**, **PostgreSQL 16+**, and **Redis 7+** (this project is an API service rather than a standalone CLI/PyPI library):
+
+```bash
+git clone https://github.com/vipin-dev3/URL-Shortener.git
+cd URL-Shortener
 python -m venv .venv
 source .venv/bin/activate  # Windows: .venv\Scripts\activate
-make install
-make migrate
-make run
+pip install -e ".[dev]"    # or: pip install -r requirements.lock
+cp .env.example .env       # point DATABASE_URL & REDIS_URL to your instances
+alembic upgrade head
+uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 # In a second terminal:
-make worker
+python -m app.workers.click_worker
 ```
 
----
-
-## API Examples (`curl`)
-
-### 1. Create a Short URL (Auto-Generated Code)
+### Sample `curl` Requests
 
 ```bash
+# Create with custom alias & 1-hour TTL
 curl -s -X POST http://localhost:8000/api/v1/urls \
   -H "Content-Type: application/json" \
   -H "X-API-Key: dev-local-api-key-1234567890" \
-  -d '{"original_url": "https://fastapi.tiangolo.com/async/"}'
-```
+  -d '{"original_url": "https://docs.python.org/3.12/", "custom_alias": "py312", "ttl_seconds": 3600}'
 
-### 2. Create with Custom Alias & TTL
-
-```bash
-curl -s -X POST http://localhost:8000/api/v1/urls \
-  -H "Content-Type: application/json" \
-  -H "X-API-Key: dev-local-api-key-1234567890" \
-  -d '{
-    "original_url": "https://docs.python.org/3.12/",
-    "custom_alias": "py312",
-    "ttl_seconds": 3600
-  }'
-```
-
-### 3. Follow Redirect (Public Hot Path)
-
-```bash
+# Follow redirect
 curl -i http://localhost:8000/py312
-```
 
-### 4. View Analytics
-
-```bash
+# View hourly analytics
 curl -s "http://localhost:8000/api/v1/urls/py312/analytics?granularity=hour" \
   -H "X-API-Key: dev-local-api-key-1234567890"
-```
 
-### 5. Update & Soft-Delete
-
-```bash
+# Update alias or active flag, then soft-delete
 curl -s -X PATCH http://localhost:8000/api/v1/urls/py312 \
   -H "Content-Type: application/json" \
   -H "X-API-Key: dev-local-api-key-1234567890" \
@@ -101,48 +180,106 @@ curl -i -X DELETE http://localhost:8000/api/v1/urls/python-312 \
   -H "X-API-Key: dev-local-api-key-1234567890"
 ```
 
+### API Endpoint Reference
+
+| Method | Path | Auth | Description |
+| --- | --- | --- | --- |
+| `GET` | `/health/live` | Public | Liveness probe |
+| `GET` | `/health/ready` | Public | PostgreSQL & Redis readiness probe |
+| `GET` | `/{short_code}` | Public | Hot-path redirect (`301`/`302`, `404`, `410`) + async click capture |
+| `POST` | `/api/v1/urls` | `X-API-Key` | Create short URL (rate-limited) |
+| `GET` | `/api/v1/urls` | `X-API-Key` | Paginated list (`page`, `page_size`, `is_active`, `search`) |
+| `GET` | `/api/v1/urls/{short_code}` | `X-API-Key` | Link details and `click_count` |
+| `PATCH` | `/api/v1/urls/{short_code}` | `X-API-Key` | Update alias, expiry, or `is_active` |
+| `DELETE` | `/api/v1/urls/{short_code}` | `X-API-Key` | Soft-delete link and evict cache |
+| `GET` | `/api/v1/urls/{short_code}/analytics` | `X-API-Key` | Combined analytics overview (`start_date`, `end_date`, `granularity`) |
+| `GET` | `/api/v1/urls/{short_code}/analytics/{timeseries\|referrers\|devices\|geo}` | `X-API-Key` | Granular analytics breakdowns |
+
+Full request/response schemas and error codes: [docs/api.md](docs/api.md).
+
+### Key Configuration Reference (`.env.example`)
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `APP_ENV` | `dev` | `dev`, `test`, or `prod` (hides `/docs` & `/redoc` in `prod`) |
+| `BASE_URL` | `http://localhost:8000` | Public origin for `short_url` & self-link protection |
+| `SECRET_KEY` / `IP_HASH_SALT` | *(change in prod)* | Secret material & salted SHA-256 IP hashing |
+| `BOOTSTRAP_API_KEY` | `dev-local-api-key-1234567890` | Initial auto-provisioned dev key (unset in prod once seeded) |
+| `DATABASE_URL` | `postgresql+asyncpg://...` | Async SQLAlchemy PostgreSQL DSN |
+| `REDIS_URL` | `redis://localhost:6379/0` | Redis connection URL (cache, rate limits, streams) |
+| `CACHE_TTL_SECONDS` / `NEGATIVE_CACHE_TTL_SECONDS` | `3600` / `60` | Positive and negative cache TTLs |
+| `REDIRECT_STATUS_CODE` | `302` | `302` (accurate tracking/expiry) or `301` |
+| `RATE_LIMIT_CREATE_REQUESTS` / `_WINDOW_SECONDS` | `60` / `60` | Sliding-window create limit per key/IP |
+| `BLOCKED_DOMAINS` / `RESERVED_ALIASES` | `evil.example,...` / `api,health,...` | Domain blocklist & protected route keywords |
+
+See [.env.example](.env.example) for all 29 environment variables and [docs/deployment.md](docs/deployment.md) for VPS & cloud deployment instructions.
+
+### Annotated Folder Structure
+
+```text
+Url-Shortener/
+├── app/
+│   ├── api/v1/          # HTTP routers (urls, redirect, analytics, health) + DI wiring
+│   ├── core/            # Settings, JSON logging, exceptions, security/Base62, validators, rate limiter
+│   ├── db/              # Async SQLAlchemy engine/session, Redis pool, Alembic migrations
+│   ├── models/          # ORM models (api_keys, urls, clicks) + short_code_seq
+│   ├── repositories/    # Data-access layer (URL CRUD, sequence fetch, click aggregations)
+│   ├── schemas/         # Pydantic v2 request/response/cache contracts
+│   ├── services/        # Business logic (cache-aside, URL service, click stream, analytics)
+│   └── workers/         # Standalone Redis Streams consumer (`click_worker.py`)
+├── docs/                # Architecture diagrams, API docs, deployment guide, demo script & VHS tape
+├── tests/
+│   ├── unit/            # Isolated unit & FastAPI ASGITransport tests
+│   ├── integration/     # End-to-end tests against real PostgreSQL + Redis
+│   └── load/            # Locust load test script & performance notes
+├── .github/workflows/   # CI (lint, mypy, OS/Python matrix, Postgres+Redis coverage, pip-audit) & Release
+├── Dockerfile           # Multi-stage, non-root production container image
+├── docker-compose.yml   # One-command stack (postgres, redis, migrate, api, worker)
+├── Makefile             # Common dev, test, lint, migration, and Compose commands
+├── pyproject.toml       # Project metadata, dependencies, Ruff, Mypy strict, Pytest & coverage config
+└── requirements.lock    # Frozen dependency versions for reproducible environments
+```
+
 ---
 
-## Testing & Quality Checks
+## 4. What Did You Build It With?
+
+| Dependency | Role & Justification |
+| --- | --- |
+| **FastAPI** (`>=0.115.0`) | High-throughput async HTTP framework with native OpenAPI & dependency injection |
+| **Uvicorn** (`>=0.32.0`) | Fast ASGI server (`uvloop`/`httptools` support) for async request handling |
+| **SQLAlchemy 2.0** (`>=2.0.36`) + **asyncpg** (`>=0.30.0`) | Typed async ORM/Core queries over PostgreSQL's fastest Python driver |
+| **Alembic** (`>=1.14.0`) | Version-controlled async database schema migrations |
+| **Redis** (`redis>=5.2.0`) | Cache-aside store, atomic Lua rate limiting, and durable Redis Streams buffering |
+| **Pydantic v2 & pydantic-settings** (`>=2.10.0`) | Runtime request/response validation and typed `.env` configuration |
+| **pytest / pytest-asyncio / httpx / testcontainers** | Async unit & real-container integration testing (`85%+` coverage gate in CI) |
+| **Ruff & Mypy (strict)** | Fast linting/formatting (`ruff`) and full static type safety (`mypy --strict`) |
+| **Locust** (`>=2.32.0`) | Load testing the `GET /{short_code}` redirect hot path |
+
+### Testing & Verification
 
 ```bash
-make lint        # ruff check + ruff format --check
+make lint        # ruff check + format check across app, tests, docs
 make typecheck   # mypy --strict app
-make test-unit   # fast isolated unit tests
-make test-int    # end-to-end tests against real Postgres & Redis (testcontainers or env)
+make test-unit   # fast isolated unit tests (no external services required)
+make test-int    # integration tests against real Postgres + Redis (Docker or env URLs)
 make coverage    # full test suite with 85%+ coverage gate
 ```
 
-Load testing guide and Locust script: [tests/load/locustfile.py](tests/load/locustfile.py) and [tests/load/README.md](tests/load/README.md).
+---
+
+## Roadmap
+
+- Time-partitioned `clicks` table (`clicked_at` monthly range partitions) and daily rollup tables
+- `XAUTOCLAIM` pending-entry recovery + Dead-Letter Queue for crashed click workers
+- Offline MaxMind GeoIP2 `.mmdb` enrichment when proxy geo headers are absent
+- OpenTelemetry distributed tracing & Prometheus `/metrics` endpoint
 
 ---
 
-## Design Decisions & Trade-Offs
+## Contributing, Security & License
 
-1. **`302 Found` vs `301 Moved Permanently` (Default: `302`)**
-   - Browsers aggressively cache `301` redirects locally, which bypasses the server—breaking click analytics, link deactivation, and `410 Gone` expiration enforcement.
-   - Defaulting to `302` with `Cache-Control: no-store` guarantees accurate tracking and instant updates/expiry, while keeping `REDIRECT_STATUS_CODE` configurable (`301`/`302`) for SEO-focused deployments.
-2. **Sequence + Feistel Permutation + Base62 vs Random Strings / UUIDs**
-   - Purely random short codes require existence checks and retry loops as keyspace fills; raw auto-incrementing Base62 leaks business volume (`1`, `2`, `3`).
-   - Passing a PostgreSQL sequence (`short_code_seq`) through a bijective 36-bit Feistel permutation yields unpredictable, compact (`>= 6` char), collision-free codes in `O(1)` time.
-3. **Cache-Aside + Negative Caching + Stampede Lock**
-   - Negative caching (`60s` sentinel) protects PostgreSQL from bot/crawler 404 floods; singleflight Redis locks prevent thundering herds when a viral link expires from cache; expiry-aware TTLs keep Redis consistent with `expires_at`.
-4. **Redis Streams + Batch Worker vs Inline Click Writes**
-   - Writing click analytics synchronously inside `GET /{short_code}` would turn every redirect into a PostgreSQL write transaction. Publishing to Redis Streams in `BackgroundTasks` and draining batches via `XREADGROUP` keeps redirects fast while providing durable backpressure.
-
----
-
-## Documentation
-
-- [Architecture, Request Flow & ER Diagrams](docs/architecture.md)
-- [API Reference](docs/api.md)
-- [Deployment & Scaling Guide](docs/deployment.md)
-
----
-
-## What I'd Improve Next
-
-- **Time-Partitioned `clicks` Table**: Declarative monthly partitioning on `clicks.clicked_at` plus scheduled archival/rollups into daily summary tables for multi-year retention at scale.
-- **Dead-Letter Queue & Pending-Entry Reclaiming (`XAUTOCLAIM`)**: Automatically reclaim un-ACKed messages from crashed workers after a visibility timeout and route poison payloads to a DLQ stream.
-- **MaxMind GeoIP2 / Edge Geo Enrichment**: Built-in offline `.mmdb` IP-to-country lookup in the click worker when requests arrive directly without reverse-proxy `CF-IPCountry` headers.
-- **OpenTelemetry Tracing & Prometheus Metrics**: Export `/metrics` (cache hit ratio, redirect p99 latency, stream lag) and distributed traces across API -> Redis -> Worker -> Postgres.
+- **Contributing**: See [CONTRIBUTING.md](CONTRIBUTING.md) for dev setup, code checks, and PR guidelines.
+- **Security**: Report vulnerabilities privately per [SECURITY.md](SECURITY.md).
+- **Changelog**: Tracked in [CHANGELOG.md](CHANGELOG.md).
+- **License**: Released under the [MIT License](LICENSE).

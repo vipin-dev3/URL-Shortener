@@ -62,12 +62,12 @@ coverage:
 	$(PYTEST) --cov=app --cov-report=term-missing --cov-report=xml
 
 lint:
-	$(RUFF) check app tests
-	$(RUFF) format --check app tests
+	$(RUFF) check app tests docs
+	$(RUFF) format --check app tests docs
 
 format:
-	$(RUFF) check --fix app tests
-	$(RUFF) format app tests
+	$(RUFF) check --fix app tests docs
+	$(RUFF) format app tests docs
 
 typecheck:
 	$(MYPY) app
